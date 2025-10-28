@@ -3,18 +3,18 @@
     "target": "ES2020",
     "module": "commonjs",
     "outDir": "dist",
-  "rootDir": ".",
+    "rootDir": "src",
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
   "include": [
-    "src/**/*",
-    "db.ts"
+    "src/**/*"
   ],
   "exclude": [
-
+    "db.ts",
+    "src/controllers/countryController.ts",
     "node_modules"
   ]
 }
