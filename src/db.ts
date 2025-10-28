@@ -1,15 +1,10 @@
 import mysql from 'mysql2/promise';
 import dotenv from 'dotenv';
-import fs from 'fs';
 
 dotenv.config();
 
 /**
  * Initialize DB: ensure database exists, create a pool and return it.
- * Supports optional SSL configuration via env vars:
- *  - DB_SSL=true
- *  - DB_SSL_REJECT=true|false (default true)
- *  - DB_CA (base64 encoded PEM string) to provide CA certificate when required (e.g., Aiven)
  */
 export async function initDb() {
   const host = process.env.DB_HOST;
@@ -18,41 +13,54 @@ export async function initDb() {
   const password = process.env.DB_PASSWORD;
   const dbName = process.env.DB_NAME || 'defaultdb';
 
-  // build conditional ssl option
+  // Build conditional SSL option
   let sslOption: any = undefined;
-  if (process.env.DB_SSL === 'true') {
+
+  // If DB_SSL is explicitly set to 'true' we enable SSL.
+  // Otherwise, if host looks like a managed provider (e.g. aiven) and DB_SSL !== 'false', enable SSL as well.
+  const hostLooksLikeManaged = typeof host === 'string' && host.includes('aiven');
+  const sslExplicitTrue = process.env.DB_SSL === 'true';
+  const sslExplicitFalse = process.env.DB_SSL === 'false';
+  if (sslExplicitTrue || (hostLooksLikeManaged && !sslExplicitFalse)) {
+    // Default: do NOT reject unauthorized certs unless DB_SSL_REJECT explicit 'true'.
+    const rejectUnauthorized = process.env.DB_SSL_REJECT === 'true';
+
     sslOption = {
-      rejectUnauthorized: process.env.DB_SSL_REJECT !== 'false'
+      rejectUnauthorized
     };
+
+    // If a CA is provided (base64-encoded PEM), pass it as a Buffer.
     if (process.env.DB_CA) {
-      // DB_CA expected to be base64 encoded PEM (to allow storing in env)
       try {
-        sslOption.ca = Buffer.from(process.env.DB_CA, 'base64').toString();
+        sslOption.ca = Buffer.from(process.env.DB_CA, 'base64');
       } catch (e) {
-        // fallback: treat DB_CA as raw PEM
-        sslOption.ca = process.env.DB_CA;
+        // If it's not base64, fall back to raw value (string or PEM text)
+        sslOption.ca = process.env.DB_CA as any;
+      }
+      // If a CA was provided, prefer strict validation unless explicitly disabled.
+      if (process.env.DB_SSL_REJECT !== undefined) {
+        sslOption.rejectUnauthorized = process.env.DB_SSL_REJECT === 'true';
+      } else {
+        sslOption.rejectUnauthorized = true;
       }
     }
   }
 
-  // connection options used for creation (without database) and testing
+  // connection options
   const baseConnOpts: any = {
     host,
     port,
     user,
     password,
     connectTimeout: 10000,
-    // only include ssl if configured
     ...(sslOption ? { ssl: sslOption } : {})
   };
 
   try {
-    // create a short-lived connection to ensure database exists
     const tmpConn = await mysql.createConnection(baseConnOpts);
     await tmpConn.query(`CREATE DATABASE IF NOT EXISTS \`${dbName}\``);
     await tmpConn.end();
 
-    // create a pool for application use (with database selected)
     const pool = mysql.createPool({
       ...baseConnOpts,
       database: dbName,
@@ -61,11 +69,9 @@ export async function initDb() {
       queueLimit: 0
     });
 
-    // quick smoke-test
     const conn = await pool.getConnection();
     conn.release();
 
-    // ensure countries table exists
     await pool.query(`
       CREATE TABLE IF NOT EXISTS countries (
         id INT AUTO_INCREMENT PRIMARY KEY,
@@ -83,10 +89,15 @@ export async function initDb() {
     `);
 
     console.log('✅ Database connected and table ready');
+    if (sslOption) {
+      console.log('DB SSL enabled. rejectUnauthorized=', sslOption.rejectUnauthorized);
+      if (sslOption.ca) console.log('DB CA provided');
+    }
     return pool;
   } catch (err: any) {
-    console.error('DB connection failed:', err && err.message ? err.message : err);
-    throw new Error(`Cannot connect to DB host=${host} port=${port} — check host/port, firewall, credentials and SSL settings`);
+    console.error('DB connection failed:', err?.message || err, '\n', err?.stack || '');
+    throw new Error(
+      `Cannot connect to DB host=${host} port=${port} — check host/port, firewall, and SSL settings`
+    );
   }
 }
-
